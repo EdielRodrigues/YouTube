@@ -89,6 +89,33 @@ def install(app, playlist, private):
     def split_catalog_health():
         diagnostic, meta = read_shared()
         return jsonify({**{k:{'count':v[1],'bytes':v[2],'version':v[0]} for k,v in meta.items()},'diagnostic':diagnostic})
+    @app.get('/bonus/playlist.m3u')
+    def bonus_catalog():
+        # Firebase users must have an existing, unblocked app account.
+        from flask import request
+        from own_auth import db, auth
+        header = request.headers.get('Authorization', '')
+        if not header.startswith('Bearer '):
+            return jsonify(error='Autenticação necessária'), 401
+        try:
+            store = db()
+            uid = auth.verify_id_token(header[7:], check_revoked=True)['uid']
+        except Exception:
+            return jsonify(error='Sessão inválida ou autenticação indisponível'), 401
+        try:
+            user = store.collection('usuarios').document(uid).get().to_dict() or {}
+            if user.get('bloqueado') is not False or user.get('origem') != 'MEU_IPTV_PRO':
+                return jsonify(error='Acesso não autorizado'), 403
+            # Read all three categories from one atomic published snapshot.
+            with zipfile.ZipFile(SNAP) as z:
+                _, meta = json.loads(z.read('metadata.json'))
+                if not all(k in meta for k in KINDS) or not sum(meta[k][1] for k in KINDS):
+                    return jsonify(error='Preparando catálogo'), 503
+                payload = b'#EXTM3U\n' + b''.join(gzip.decompress(z.read(k)).partition(b'\n')[2] for k in KINDS)
+            return Response(payload, mimetype='audio/x-mpegurl', headers={'Cache-Control':'private, no-store'})
+        except Exception:
+            app.logger.exception('Bonus catalog unavailable')
+            return jsonify(error='Catálogo indisponível'), 503
     @app.get('/private/v')
     def split_catalog_versions():
         def handler():
